@@ -1,0 +1,50 @@
+From: koltmcbride1 <kolt@kolt-xps>
+Subject: [PATCH] wsi/drm: Wire up wants_linear for DRM swapchain image creation
+
+The MESA_VK_WSI_DEBUG=linear flag sets wsi->wants_linear but this flag
+was never checked in wsi_common_drm.c when creating swapchain images.
+This means Vulkan WSI swapchain images could be allocated with tiled
+memory layouts even when linear was explicitly requested.
+
+This causes display artifacts (horizontal line-wrapping/interlacing)
+when presenting Vulkan frames through X servers that import DRI3
+buffers via raw mmap without handling tiled memory layouts (e.g.
+Termux:X11 on Android x86).
+
+Wire up the existing wants_linear flag in both DRM image creation paths:
+- Legacy scanout path (no modifiers): force VK_IMAGE_TILING_LINEAR
+- Modifier list path: restrict to DRM_FORMAT_MOD_LINEAR only
+
+Usage: MESA_VK_WSI_DEBUG=linear
+
+Signed-off-by: koltmcbride1 <kolt@kolt-xps>
+---
+ src/vulkan/wsi/wsi_common_drm.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+--- a/src/vulkan/wsi/wsi_common_drm.c
++++ b/src/vulkan/wsi/wsi_common_drm.c
+@@ -512,6 +512,12 @@
+    if (params->num_modifier_lists == 0) {
+       /* If we don't have modifiers, fall back to the legacy "scanout" flag */
+       info->wsi.scanout = true;
++      /* When linear images are requested (e.g. for X servers that mmap DRI3
++       * buffers without handling tiled layouts), force LINEAR tiling. */
++      if (chain->wsi->wants_linear) {
++         info->create.tiling = VK_IMAGE_TILING_LINEAR;
++         info->wsi.scanout = false;
++      }
+    } else {
+       /* The winsys can't request modifiers if we don't support them. */
+       assert(wsi->supports_modifiers);
+@@ -620,6 +626,11 @@
+ 
+       if (image_modifier_count > 0) {
++         /* When linear images are requested, restrict to LINEAR modifier */
++         if (chain->wsi->wants_linear) {
++            image_modifier_count = 1;
++            image_modifiers[0] = DRM_FORMAT_MOD_LINEAR;
++         }
+          info->create.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+          info->drm_mod_list = (VkImageDrmFormatModifierListCreateInfoEXT) {
+             .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
